@@ -159,8 +159,22 @@ describe("POST /session with a Clerk JWT", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { token: string; plan: string; owner?: true };
     expect(body.owner).toBe(true);
-    expect(body.plan).toBe("trial");
-    expect(await verifySession(body.token, env.SESSION_SECRET)).toMatchObject({ vid: "u:user_own1", uid: "user_own1", plan: "trial", owner: true });
+    expect(body.plan).toBe("pro");
+    expect(await verifySession(body.token, env.SESSION_SECRET)).toMatchObject({ vid: "u:user_own1", uid: "user_own1", plan: "pro", owner: true });
+  });
+  it("a Clerk user ID listed in OWNER_USER_IDS gets an owner Pro session without a key; others do not", async () => {
+    configureSessionDeps({ userEmail: async () => "ids@x.y" });
+    const call = async (sub: string, ids?: string) => {
+      const e = { ...env, OWNER_USER_IDS: ids } as typeof env;
+      const res = await sessionHandler(new Request("https://ai.example/session", { method: "POST", headers: { authorization: `Bearer ${await sign({ ...good(), sub })}` } }), e);
+      return (await res.json()) as { plan: string; owner?: true };
+    };
+    expect(await call("user_ids1", "user_other, user_ids1 ")).toMatchObject({ plan: "pro", owner: true });
+    for (const ids of [undefined, "", " , ", "user_ids", "user_ids12", "user_other"]) {
+      const body = await call("user_ids1", ids);
+      expect(body.plan).toBe("trial");
+      expect("owner" in body).toBe(false);
+    }
   });
   it("ignores an invalid or missing owner key on the Clerk path", async () => {
     const OWNER = "owner-key-0123456789-abcdefghijklmnopqrstuvwxyz";

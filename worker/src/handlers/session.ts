@@ -28,6 +28,11 @@ async function isOwnerKey(supplied: string, env: Env): Promise<boolean> {
   return diff === 0;
 }
 
+/** Clerk user IDs listed in the OWNER_USER_IDS secret (comma-separated) always get owner sessions. */
+function isOwnerUser(sub: string, env: Env): boolean {
+  return (env.OWNER_USER_IDS ?? "").split(",").map((s) => s.trim()).filter(Boolean).includes(sub);
+}
+
 export async function sessionHandler(request: Request, env: Env): Promise<Response> {
   const auth = request.headers.get("authorization") ?? "";
   if (auth.startsWith("Bearer ")) {
@@ -39,14 +44,14 @@ export async function sessionHandler(request: Request, env: Env): Promise<Respon
       user = await getUser(env.DB, claims.sub);
       if (!user) user = await ensureUser(env.DB, claims.sub, await deps.userEmail(claims.sub, env), now);
     } catch { return json({ error: "account_unavailable" }, 503, env); }
-    const plan = planOf(user, now);
     const exp = now + USER_SESSION_SECONDS;
     let ownerKey = "";
     try {
       const body = (await request.json()) as { ownerKey?: unknown };
       if (typeof body?.ownerKey === "string") ownerKey = body.ownerKey;
     } catch { /* no body */ }
-    const owner = await isOwnerKey(ownerKey, env);
+    const owner = (await isOwnerKey(ownerKey, env)) || isOwnerUser(claims.sub, env);
+    const plan = owner ? "pro" : planOf(user, now);
     const payload = { vid: `u:${claims.sub}`, uid: claims.sub, plan, exp, ...(owner ? { owner: true as const } : {}) };
     const token = await signSession(payload, env.SESSION_SECRET);
     return json({ token, expiresAt: exp, plan, ...(owner ? { owner: true } : {}) }, 200, env);

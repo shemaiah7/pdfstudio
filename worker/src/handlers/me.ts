@@ -28,7 +28,7 @@ export async function meHandler(request: Request, env: Env): Promise<Response> {
   let user;
   try { user = await getUser(env.DB, s.uid); } catch { return json({ error: "account_unavailable" }, 503, env); }
   if (!user) return json({ error: "unauthorized" }, 401, env);
-  const plan = planOf(user, now);
+  const plan = s.owner === true ? "pro" : planOf(user, now);
   if (plan === "anon") return json({ plan: "anon", paywall: paywallOn(env), ...own }, 200, env);
   const mk = monthKey(plan, user.current_period_end, now), day = utcDay(now);
   const usage = {
