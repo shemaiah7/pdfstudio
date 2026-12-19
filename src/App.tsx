@@ -7,6 +7,7 @@ import Toolbar from "./components/Toolbar";
 import ToolPalette from "./components/ToolPalette";
 import ErrorBanner from "./components/ErrorBanner";
 import OcrToast from "./components/ocr/OcrToast";
+import TurnOffer from "./components/ocr/TurnOffer";
 import RightPanel from "./components/search/RightPanel";
 import { printDocument } from "./store/print";
 import { useToolsStore } from "./store/tools";
@@ -184,6 +185,7 @@ export default function App() {
       <DefaultAppPrompt />
       <ErrorBanner />
       <OcrToast />
+      <TurnOffer />
       <ActivatingNotice />
       {clerkEnabled() ? <SignedInTerms /> : null}
       <UpgradeSheet />

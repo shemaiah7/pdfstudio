@@ -1,4 +1,5 @@
 import type { TextItemBox } from "../pdf/text";
+import { textFrame } from "./orient";
 import type { OcrLine, OcrPage, OcrWord, PageMetaPt } from "./types";
 
 export interface TessBbox { x0: number; y0: number; x1: number; y1: number }
@@ -45,7 +46,7 @@ export function linesToOcrPage(rawLines: string[], meta: PageMetaPt, at = Date.n
 }
 
 export function ocrPageToItems(page: OcrPage): TextItemBox[] {
-  return page.lines.flatMap((l) => l.words.map((w) => ({ str: w.text, x: w.box.x, y: w.box.y, width: w.box.width, height: w.box.height, fontSize: l.box.height, fontName: "ocr" })));
+  return page.lines.flatMap((l) => l.words.map((w) => ({ str: w.text, x: w.box.x, y: w.box.y, width: w.box.width, height: w.box.height, fontSize: textFrame(l.box, page.rotation ?? 0).thickness, fontName: "ocr" })));
 }
 
 export function ocrPageText(page: OcrPage): string {

@@ -21,7 +21,7 @@ export function createOcrStore(dbName = "pdfstudio-ocr", open?: Opener) {
     try { return await (db ??= Promise.resolve().then(opener)); }
     catch { state.persistent = false; db = null; return null; }
   };
-  const strip = (r: OcrRecord): OcrPage => ({ engine: r.engine, lines: r.lines, confidence: r.confidence, at: r.at });
+  const strip = (r: OcrRecord): OcrPage => ({ engine: r.engine, lines: r.lines, confidence: r.confidence, at: r.at, ...(r.rotation !== undefined ? { rotation: r.rotation } : {}) });
   return {
     get persistent() { return state.persistent; },
     get lastWriteFailed() { return state.lastWriteFailed; },

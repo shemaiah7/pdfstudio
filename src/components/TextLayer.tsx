@@ -7,19 +7,28 @@ import { getPage } from "../pdf/render";
 import { useOcrStore, pageKey } from "../store/ocr";
 import { ocrStore } from "../ocr/store";
 import type { OcrPage } from "../ocr/types";
+import { textFrame } from "../ocr/orient";
 
 interface Props { source: SourceFile; entry: PageEntry; scale: number }
 
 /** OCR boxes are relative to the crop-box origin; pdf.js TextLayer wants user space, so add the origin back. */
 export function ocrTextContent(ocr: OcrPage, origin: { x: number; y: number } = { x: 0, y: 0 }) {
   const items: unknown[] = [];
+  const rotation = ocr.rotation ?? 0;
   for (const line of ocr.lines) {
+    const h = textFrame(line.box, rotation).thickness;
     line.words.forEach((w, i) => {
-      const h = line.box.height;
-      const x = w.box.x + origin.x;
-      const y = w.box.y + origin.y;
-      items.push({ str: w.text, dir: "ltr", transform: [h, 0, 0, h, x, y], width: w.box.width, height: h, fontName: "ocr", hasEOL: i === line.words.length - 1 });
-      if (i < line.words.length - 1) items.push({ str: " ", dir: "ltr", transform: [h, 0, 0, h, x + w.box.width, y], width: Math.max(0, line.words[i + 1].box.x - (w.box.x + w.box.width)), height: h, fontName: "ocr", hasEOL: false });
+      // Text reads upright at `rotation`: it runs along dir with up as its vertical axis (all in unrotated page space).
+      const f = textFrame(w.box, rotation);
+      const x = f.origin.x + origin.x;
+      const y = f.origin.y + origin.y;
+      const matrix = (px: number, py: number) => [f.dir.x * h, f.dir.y * h, f.up.x * h, f.up.y * h, px, py];
+      items.push({ str: w.text, dir: "ltr", transform: matrix(x, y), width: f.length, height: h, fontName: "ocr", hasEOL: i === line.words.length - 1 });
+      if (i < line.words.length - 1) {
+        const next = textFrame(line.words[i + 1].box, rotation);
+        const gap = (next.origin.x - (f.origin.x + f.dir.x * f.length)) * f.dir.x + (next.origin.y - (f.origin.y + f.dir.y * f.length)) * f.dir.y;
+        items.push({ str: " ", dir: "ltr", transform: matrix(x + f.dir.x * f.length, y + f.dir.y * f.length), width: Math.max(0, gap), height: h, fontName: "ocr", hasEOL: false });
+      }
     });
   }
   return { items, styles: { ocr: { fontFamily: "sans-serif", ascent: 0.9, descent: -0.2, vertical: false } } };

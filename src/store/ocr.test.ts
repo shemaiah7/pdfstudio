@@ -29,7 +29,7 @@ beforeEach(() => {
   store = createOcrStore(`ocr-store-test-${++n}`);
   useOcrStore.getState().cancelAll();
   useOcrStore.setState({ pages: {}, enabled: true, engineStatus: "idle", engineError: null, toast: null, deepOcrAcknowledged: false });
-  configureOcrDeps({ store, rasterize: async () => ({ canvas: fakeCanvas(), meta: { widthPt: 300, heightPt: 400 }, scale: 1 }), tesseract: () => engine(["hello world"]), claude: () => engine(["deep text"]), hasText: async () => false });
+  configureOcrDeps({ store, pageRotate: async () => 0, rasterize: async () => ({ canvas: fakeCanvas(), meta: { widthPt: 300, heightPt: 400 }, baseMeta: { widthPt: 300, heightPt: 400 }, scale: 1, pageRotate: 0 }), tesseract: () => engine(["hello world"]), claude: () => engine(["deep text"]), hasText: async () => false });
 });
 
 describe("useOcrStore", () => {
@@ -56,7 +56,7 @@ describe("useOcrStore", () => {
   it("restores the Deep OCR state of a typed page from the cache after a reload", async () => {
     configureOcrDeps({ hasText: async () => true });
     await store.put(`h${n}`, 0, { ...linesToOcrPage(["handwriting"], { widthPt: 300, heightPt: 400 }), engine: "claude" });
-    await store.put(`h${n}`, 1, { ...linesToOcrPage(["tess"], { widthPt: 300, heightPt: 400 }), engine: "tesseract" });
+    await store.put(`h${n}`, 1, { ...linesToOcrPage(["tess one two three four"], { widthPt: 300, heightPt: 400 }), engine: "tesseract" });
     const id = await openScan(3);
     await useOcrStore.getState().scanSource(id); await flush();
     expect(useOcrStore.getState().pages[pageKey(id, 0)]).toEqual({ state: "done", engine: "claude" });
@@ -150,14 +150,14 @@ describe("useOcrStore", () => {
   });
   it("clearAll re-scans open sources so the page is recognized again", async () => {
     let runs = 0;
-    configureOcrDeps({ tesseract: () => ({ ...engine(["again"]), recognize: async () => { runs++; return { ...linesToOcrPage(["again"], { widthPt: 300, heightPt: 400 }), engine: "tesseract", confidence: 0.9 }; } }) });
+    configureOcrDeps({ tesseract: () => ({ ...engine(["again"]), recognize: async () => { runs++; return { ...linesToOcrPage(["again again again again again"], { widthPt: 300, heightPt: 400 }), engine: "tesseract", confidence: 0.9 }; } }) });
     const id = await openScan(1);
     await useOcrStore.getState().scanSource(id); await flush();
     expect(runs).toBe(1);
     await useOcrStore.getState().clearAll(); await flush();
     expect(runs).toBe(2);
     expect(useOcrStore.getState().pages[pageKey(id, 0)]).toMatchObject({ state: "done", engine: "tesseract" });
-    expect((await store.get(`h${n - 1}`, 0))?.lines[0].text).toBe("again");
+    expect((await store.get(`h${n - 1}`, 0))?.lines[0].text).toBe("again again again again again");
     expect(useOcrStore.getState().scannedPageEntries()).toEqual([`pg-${n - 1}-0`]);
   });
   it("deep OCR on an unscanned explicit page checks native text first", async () => {
@@ -202,7 +202,7 @@ describe("useOcrStore", () => {
     await useOcrStore.getState().deepOcr([`pg-${n - 1}-0`]); await flush();
     expect(useOcrStore.getState().pages[pageKey(id, 0)]).toMatchObject({ state: "running", engine: "claude" });
     useOcrStore.getState().cancelAll(); await flush();
-    expect(useOcrStore.getState().pages[pageKey(id, 0)]).toEqual({ state: "done", engine: "tesseract" });
+    expect(useOcrStore.getState().pages[pageKey(id, 0)]).toEqual({ state: "done", engine: "tesseract", rotation: 0 });
   });
   it("cancelRecognition fails only Tesseract pages and leaves Deep OCR jobs alone", async () => {
     configureOcrDeps({ tesseract: () => ({ ...engine(["x"]), recognize: hang }), claude: () => ({ recognize: hang }) });
@@ -229,7 +229,7 @@ describe("useOcrStore", () => {
   });
   it("pushes remaining quota into the AI store after a Deep OCR success", async () => {
     const api = { runOcr: async () => ({ pages: [{ page: 1, lines: ["deep"] }], failed: [], remaining: { requests: 0, tokens: 5 }, resetAt: 777 }) };
-    configureOcrDeps({ claude: () => createClaudeEngine(() => api, { onQuota: applyQuota }), rasterize: async () => ({ canvas: { width: 10, height: 10, toBlob: (cb: (b: Blob | null) => void) => cb(new Blob(["x"])) } as unknown as HTMLCanvasElement, meta: { widthPt: 300, heightPt: 400 }, scale: 1 }) });
+    configureOcrDeps({ claude: () => createClaudeEngine(() => api, { onQuota: applyQuota }), rasterize: async () => ({ canvas: { width: 10, height: 10, toBlob: (cb: (b: Blob | null) => void) => cb(new Blob(["x"])) } as unknown as HTMLCanvasElement, meta: { widthPt: 300, heightPt: 400 }, baseMeta: { widthPt: 300, heightPt: 400 }, scale: 1, pageRotate: 0 }) });
     useAiStore.setState({ remaining: null, limitedUntil: null });
     const id = await openScan(1);
     await useOcrStore.getState().scanSource(id); await flush();
@@ -241,7 +241,7 @@ describe("useOcrStore", () => {
   });
   it("an owner (unlimited) Deep OCR response marks the AI store unlimited without limiting", async () => {
     const api = { runOcr: async () => ({ pages: [{ page: 1, lines: ["deep"] }], failed: [], remaining: null, unlimited: true as const }) };
-    configureOcrDeps({ claude: () => createClaudeEngine(() => api, { onQuota: applyQuota }), rasterize: async () => ({ canvas: { width: 10, height: 10, toBlob: (cb: (b: Blob | null) => void) => cb(new Blob(["x"])) } as unknown as HTMLCanvasElement, meta: { widthPt: 300, heightPt: 400 }, scale: 1 }) });
+    configureOcrDeps({ claude: () => createClaudeEngine(() => api, { onQuota: applyQuota }), rasterize: async () => ({ canvas: { width: 10, height: 10, toBlob: (cb: (b: Blob | null) => void) => cb(new Blob(["x"])) } as unknown as HTMLCanvasElement, meta: { widthPt: 300, heightPt: 400 }, baseMeta: { widthPt: 300, heightPt: 400 }, scale: 1, pageRotate: 0 }) });
     useAiStore.setState({ remaining: null, limitedUntil: null, unlimited: false });
     const id = await openScan(1);
     await useOcrStore.getState().scanSource(id); await flush();
@@ -261,7 +261,7 @@ describe("useOcrStore", () => {
     await useOcrStore.getState().deepOcr([0, 1, 2].map((p) => `pg-${n - 1}-${p}`)); await flush(10);
     unsub();
     expect(calls).toBe(1);
-    for (let p = 0; p < 3; p++) expect(useOcrStore.getState().pages[pageKey(id, p)]).toEqual({ state: "done", engine: "tesseract" });
+    for (let p = 0; p < 3; p++) expect(useOcrStore.getState().pages[pageKey(id, p)]).toEqual({ state: "done", engine: "tesseract", rotation: 0 });
     expect(toasts).toEqual(["Deep OCR started on 3 pages.", "Slow down a little and try again in a few seconds."]);
   });
   it("a batch-fatal error on pages without Tesseract text marks the rest failed with that code", async () => {
@@ -276,7 +276,7 @@ describe("useOcrStore", () => {
   it("a Tesseract result landing during Deep OCR is what a failed Deep OCR restores", async () => {
     let finishTess!: () => void;
     configureOcrDeps({
-      tesseract: () => ({ ...engine(["x"]), recognize: () => new Promise((res) => { finishTess = () => res({ ...linesToOcrPage(["tess"], { widthPt: 300, heightPt: 400 }), engine: "tesseract", confidence: 0.9 }); }) }),
+      tesseract: () => ({ ...engine(["x"]), recognize: () => new Promise((res) => { finishTess = () => res({ ...linesToOcrPage(["tess one two three four"], { widthPt: 300, heightPt: 400 }), engine: "tesseract", confidence: 0.9 }); }) }),
       claude: () => ({ recognize: async () => { await new Promise((r) => setTimeout(r, 30)); throw new Error("upstream"); } }),
     });
     const id = await openScan(1);
@@ -284,7 +284,7 @@ describe("useOcrStore", () => {
     await useOcrStore.getState().deepOcr([`pg-${n - 1}-0`]); await flush(2);
     finishTess();
     await new Promise((r) => setTimeout(r, 80)); await flush();
-    expect(useOcrStore.getState().pages[pageKey(id, 0)]).toEqual({ state: "done", engine: "tesseract" });
+    expect(useOcrStore.getState().pages[pageKey(id, 0)]).toEqual({ state: "done", engine: "tesseract", rotation: 0 });
   });
   describe("deepOcr reporting and typed pages", () => {
     it("does not send a page with typed text without allowText, and says so", async () => {
@@ -333,6 +333,102 @@ describe("useOcrStore", () => {
       expect(await useOcrStore.getState().pagesWithText([`pg-${n - 1}-0`, `pg-${n - 1}-1`, `pg-${n - 1}-2`, "missing"])).toEqual([`pg-${n - 1}-0`, `pg-${n - 1}-2`]);
       configureOcrDeps({ hasText: async () => { throw new Error("boom"); } });
       expect(await useOcrStore.getState().pagesWithText([`pg-${n - 1}-0`])).toEqual([]);
+    });
+  });
+  describe("orientation", () => {
+    const five = "one two three four five";
+    const tessPage = (rotation?: 0 | 90 | 180 | 270) => ({ ...linesToOcrPage([five], { widthPt: 300, heightPt: 400 }), engine: "tesseract" as const, ...(rotation === undefined ? {} : { rotation }) });
+    it("re-reads a legacy Tesseract record without a rotation, but never a Deep OCR one", async () => {
+      let runs = 0;
+      configureOcrDeps({ tesseract: () => ({ ...engine([five]), recognize: async () => { runs++; return tessPage(); } }) });
+      await store.put(`h${n}`, 0, tessPage());
+      await store.put(`h${n}`, 1, tessPage(0));
+      await store.put(`h${n}`, 2, { ...linesToOcrPage(["deep"], { widthPt: 300, heightPt: 400 }), engine: "claude" });
+      const id = await openScan(3);
+      await useOcrStore.getState().scanSource(id); await flush();
+      expect(runs).toBe(1); // page 0 only
+      expect((await store.get(`h${n - 1}`, 0))?.rotation).toBe(0); // the fresh result carries its rotation explicitly
+      expect(useOcrStore.getState().pages[pageKey(id, 1)]).toEqual({ state: "done", engine: "tesseract", rotation: 0 });
+      expect(useOcrStore.getState().pages[pageKey(id, 2)]).toMatchObject({ state: "done", engine: "claude" });
+    });
+    it("with auto OCR off, keeps a legacy Tesseract record as it was instead of dropping text nothing will re-read", async () => {
+      let runs = 0;
+      configureOcrDeps({ tesseract: () => ({ ...engine([five]), recognize: async () => { runs++; return tessPage(); } }) });
+      await store.put(`h${n}`, 0, tessPage());
+      useOcrStore.getState().setEnabled(false);
+      const id = await openScan(1);
+      await useOcrStore.getState().scanSource(id); await flush();
+      expect(runs).toBe(0);
+      expect(useOcrStore.getState().pages[pageKey(id, 0)]).toEqual({ state: "done", engine: "tesseract" });
+    });
+    it("uses the PDF's own /Rotate plus the page entry's rotation as the first guess, and stores the rotation", async () => {
+      const seen: number[] = [];
+      configureOcrDeps({ pageRotate: async () => 90, rasterize: async (_s, _p, _e, rotation = 0) => { seen.push(rotation); return { canvas: fakeCanvas(), meta: { widthPt: 400, heightPt: 300 }, baseMeta: { widthPt: 300, heightPt: 400 }, scale: 1, pageRotate: 90 }; }, tesseract: () => ({ ...engine([five]), recognize: async () => tessPage() }) });
+      const id = await openScan(1);
+      useDocumentStore.getState().rotate([`pg-${n - 1}-0`], 90); // entry 90 + page 90 = viewport 180
+      await useOcrStore.getState().scanSource(id); await flush();
+      expect(seen).toEqual([180]);
+      expect((await store.get(`h${n - 1}`, 0))?.rotation).toBe(180);
+      expect(useOcrStore.getState().pages[pageKey(id, 0)]).toMatchObject({ state: "done", rotation: 180 });
+    });
+    it("Deep OCR reads at the rotation already stored for the page, not a fresh guess", async () => {
+      const seen: number[] = [];
+      configureOcrDeps({ rasterize: async (_s, _p, _e, rotation = 0) => { seen.push(rotation); return { canvas: fakeCanvas(), meta: { widthPt: 300, heightPt: 400 }, baseMeta: { widthPt: 300, heightPt: 400 }, scale: 1, pageRotate: 0 }; } });
+      await store.put(`h${n}`, 0, tessPage(180));
+      const id = await openScan(1); // entry shows upright (hint 0) but the stored text reads upright at 180
+      await useOcrStore.getState().scanSource(id); await flush();
+      await useOcrStore.getState().deepOcr([`pg-${n - 1}-0`]); await flush();
+      expect(seen).toEqual([180]);
+      expect((await store.get(`h${n - 1}`, 0))?.rotation).toBe(180);
+      expect(useOcrStore.getState().pages[pageKey(id, 0)]).toMatchObject({ state: "done", engine: "claude", rotation: 180 });
+    });
+    it("offers to turn a page stored sideways; accepting sets every page's rotation in one undo step", async () => {
+      configureOcrDeps({ pageRotate: async () => 90 });
+      await store.put(`h${n}`, 0, tessPage(180));
+      await store.put(`h${n}`, 1, tessPage(180));
+      await store.put(`h${n}`, 2, tessPage(90)); // already upright: stored at 90 = page /Rotate
+      const id = await openScan(3);
+      await useOcrStore.getState().scanSource(id); await flush();
+      const ids = [0, 1, 2].map((p) => `pg-${n - 1}-${p}`);
+      expect(useOcrStore.getState().turnOffer).toEqual({ entryIds: [ids[0], ids[1]] });
+      const before = useDocumentStore.getState().past.length;
+      useOcrStore.getState().acceptTurnOffer();
+      const doc = useDocumentStore.getState();
+      expect(doc.pages.map((p) => p.rotation)).toEqual([90, 90, 0]); // (180 - 90) mod 360
+      expect(doc.past.length).toBe(before + 1);
+      expect(useOcrStore.getState().turnOffer).toBeNull();
+      useDocumentStore.getState().undo();
+      expect(useDocumentStore.getState().pages.map((p) => p.rotation)).toEqual([0, 0, 0]);
+      expect(useOcrStore.getState().turnOffer).toEqual({ entryIds: [ids[0], ids[1]] }); // undo makes it relevant again
+    });
+    it("dismissing suppresses the offer for those pages, and a page turned by hand drops out of it", async () => {
+      await store.put(`h${n}`, 0, tessPage(180));
+      await store.put(`h${n}`, 1, tessPage(180));
+      const id = await openScan(2);
+      await useOcrStore.getState().scanSource(id); await flush();
+      expect(useOcrStore.getState().turnOffer?.entryIds.length).toBe(2);
+      useDocumentStore.getState().rotate([`pg-${n - 1}-1`], 90);
+      useDocumentStore.getState().rotate([`pg-${n - 1}-1`], 90); // user turned page 2 upright themselves
+      expect(useOcrStore.getState().turnOffer).toEqual({ entryIds: [`pg-${n - 1}-0`] });
+      useOcrStore.getState().dismissTurnOffer();
+      expect(useOcrStore.getState().turnOffer).toBeNull();
+      useDocumentStore.getState().undo(); // page 2 is wrong again; page 1 stays dismissed
+      useDocumentStore.getState().undo();
+      expect(useOcrStore.getState().turnOffer).toEqual({ entryIds: [`pg-${n - 1}-1`] });
+      useDocumentStore.setState({ pages: useDocumentStore.getState().pages.filter((p) => p.id !== `pg-${n - 1}-1`) });
+      expect(useOcrStore.getState().turnOffer).toBeNull();
+    });
+    it("rotating a recognized page does not enqueue OCR again", async () => {
+      let rasters = 0;
+      configureOcrDeps({ rasterize: async () => { rasters++; return { canvas: fakeCanvas(), meta: { widthPt: 300, heightPt: 400 }, baseMeta: { widthPt: 300, heightPt: 400 }, scale: 1, pageRotate: 0 }; }, tesseract: () => ({ ...engine([five]), recognize: async () => tessPage() }) });
+      const id = await openScan(1);
+      await useOcrStore.getState().scanSource(id); await flush();
+      const after = rasters;
+      expect(after).toBeGreaterThan(0);
+      useDocumentStore.getState().rotate([`pg-${n - 1}-0`], 90);
+      await flush();
+      expect(rasters).toBe(after);
+      expect(useOcrStore.getState().pages[pageKey(id, 0)]).toMatchObject({ state: "done", rotation: 0 });
     });
   });
 });

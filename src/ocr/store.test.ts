@@ -19,6 +19,16 @@ describe("OcrStore", () => {
     expect([...all.keys()]).toEqual([0, 2]);
     expect(s.persistent).toBe(true);
   });
+  it("keeps the rotation of a page through put/get/getAll, and leaves it absent for legacy pages", async () => {
+    const s = fresh();
+    await s.put("h", 0, { ...page("a"), rotation: 180 });
+    await s.put("h", 1, page("b"));
+    expect((await s.get("h", 0))?.rotation).toBe(180);
+    expect("rotation" in (await s.get("h", 1))!).toBe(false);
+    expect((await s.getAll("h")).get(0)?.rotation).toBe(180);
+    await s.put("m", 0, { ...page("c"), rotation: 0 }); // rotation 0 is a real value, not "missing"
+    expect((await s.get("m", 0))?.rotation).toBe(0);
+  });
   it("remove deletes every page of a hash and clear empties the store", async () => {
     const s = fresh();
     await s.put("h1", 0, page("a")); await s.put("h2", 0, page("b"));
