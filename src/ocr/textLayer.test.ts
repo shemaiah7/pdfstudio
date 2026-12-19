@@ -7,6 +7,7 @@ import { linesToOcrPage } from "./layout";
 import { buildDocument } from "../pdf/pageOps";
 import { loadFixture } from "../test/loadFixture";
 import type { Edit, SourceFile } from "../pdf/types";
+import { unrotateOcrPage, type OcrRotation } from "./orient";
 import type { OcrPage } from "./types";
 
 async function textItems(bytes: Uint8Array) {
@@ -55,6 +56,48 @@ describe("addInvisibleText", () => {
     addInvisibleText(page, font, linesToOcrPage(["温度 ok"], { widthPt: 300, heightPt: 400 }), { x: 0, y: 0 });
     const items = (await textItems(await doc.save())).filter((i) => i.str.trim());
     expect(items.map((i) => i.str)).toEqual(["??", "ok"]);
+  });
+});
+
+describe("addInvisibleText on turned scans", () => {
+  const W = 300, H = 400;
+  // A phrase read upright at `rotation`: boxes are laid out left to right in the view frame, then mapped back to unrotated space like the real pipeline does.
+  const turned = (rotation: OcrRotation): OcrPage => {
+    const viewH = rotation === 90 || rotation === 270 ? W : H;
+    const wordsAt = [["Invoice", 40, 60], ["total", 110, 50], ["due", 170, 40]] as const;
+    const words = wordsAt.map(([text, x, width]) => ({ text, box: { x, y: viewH - 100, width, height: 20 }, confidence: 0.9 }));
+    const view: OcrPage = { engine: "tesseract", confidence: 0.9, at: 1, lines: [{ text: "Invoice total due", box: { x: 40, y: viewH - 100, width: 170, height: 20 }, words }] };
+    return unrotateOcrPage(view, rotation, { widthPt: W, heightPt: H });
+  };
+  it.each([180, 90, 270] as const)("a page stored at rotation %i exports text that reads in order and sits where the viewer shows it", async (rotation) => {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = doc.addPage([W, H]);
+    addInvisibleText(page, font, turned(rotation), { x: 0, y: 0 });
+    const pdf = await openPdf(await doc.save());
+    const p = await pdf.getPage(1);
+    const content = await p.getTextContent();
+    const items = content.items.filter((i): i is typeof i & { str: string; transform: number[] } => "str" in i && i.str.trim().length > 0);
+    expect(items.map((i) => i.str).join(" ")).toBe("Invoice total due");
+    // Through the viewer's own rotation each word starts at its view-frame x on one shared baseline, and runs rightwards.
+    const vp = p.getViewport({ scale: 1, rotation });
+    const starts = items.map((i) => vp.convertToViewportPoint(i.transform[4], i.transform[5]));
+    expect(starts.map((s) => Math.round(s[0]))).toEqual([40, 110, 170]);
+    for (const s of starts) expect(s[1]).toBeCloseTo(starts[0][1], 3);
+    const [a, b] = [items[0].transform[0], items[0].transform[1]];
+    const [dx, dy] = [vp.transform[0] * a + vp.transform[2] * b, vp.transform[1] * a + vp.transform[3] * b];
+    expect(dx).toBeGreaterThan(0); expect(Math.abs(dy)).toBeLessThan(1e-6);
+  });
+  it("rotation 0 and a missing rotation write the same bytes", async () => {
+    const build = async (rotation?: 0) => {
+      const doc = await PDFDocument.create({ updateMetadata: false } as never);
+      const font = await doc.embedFont(StandardFonts.Helvetica);
+      const page = doc.addPage([W, H]);
+      const ocr = linesToOcrPage(["same as before"], { widthPt: W, heightPt: H }, 1);
+      addInvisibleText(page, font, rotation === undefined ? ocr : { ...ocr, rotation }, { x: 5, y: 7 });
+      return contentText(await doc.save());
+    };
+    expect(await build(0)).toBe(await build());
   });
 });
 

@@ -19,6 +19,7 @@ import type { PageMeta } from "../pdf/geometry";
 import FormLayer from "./FormLayer";
 import { useFields } from "./useFields";
 import OcrBadge from "./ocr/OcrBadge";
+import { useOcrStore, pageKey, isTextPage } from "../store/ocr";
 import AnnotationOverlay from "./AnnotationOverlay";
 import { getPage } from "../pdf/render";
 import { fitWidthScale } from "./fitScale";
@@ -120,10 +121,17 @@ export default function PageView({ scale, onFitScale }: Props) {
     setOpenLines(lines);
     return true;
   };
+  /** A scan stored upside down or sideways: drawing upright edit text over it would look wrong, so editing is refused. */
+  const storedTurned = (entry: PageEntry, source: SourceFile) => {
+    const k = pageKey(source.id, entry.sourcePageIndex);
+    const rot = useOcrStore.getState().pages[k]?.rotation;
+    return !!rot && !isTextPage(k);
+  };
   const onEditSelect = async (entry: PageEntry, source: SourceFile, box: Box | null, pt: { x: number; y: number }) => {
     const meta = heights[entry.id];
     if (!meta) return;
     const { setMessage } = useToolsStore.getState();
+    if (storedTurned(entry, source)) { setMessage("This scan is stored upside down or sideways, so its text can't be edited."); return; }
     if ((meta.pageRotate + entry.rotation) % 360 !== 0) { setMessage("Rotate the page back to its original orientation to edit text."); return; }
     try {
       if (!box) {
@@ -146,7 +154,7 @@ export default function PageView({ scale, onFitScale }: Props) {
     } catch (err) { console.error("Could not open editor", err); setMessage("Could not read text on this page"); }
   };
   const onEditHover = (e: React.MouseEvent<HTMLElement>, entry: PageEntry, source: SourceFile) => {
-    if (open || openLines || (heights[entry.id] && (heights[entry.id].pageRotate + entry.rotation) % 360 !== 0)) return;
+    if (open || openLines || (heights[entry.id] && (heights[entry.id].pageRotate + entry.rotation) % 360 !== 0) || storedTurned(entry, source)) return;
     const pageEl = e.currentTarget, cx = e.clientX, cy = e.clientY;
     cancelAnimationFrame(hoverFrame.current);
     hoverFrame.current = requestAnimationFrame(() => {

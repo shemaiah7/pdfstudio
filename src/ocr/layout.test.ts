@@ -59,3 +59,12 @@ describe("ocrPageToItems / ocrPageText / isEmptyOcr", () => {
     expect(isEmptyOcr(page)).toBe(false);
   });
 });
+
+describe("ocrPageToItems on a turned scan", () => {
+  it("takes the font size from the line's thickness, which is its width when text runs vertically", () => {
+    const word = { text: "ab", box: { x: 40, y: 20, width: 12, height: 60 }, confidence: 0.9 };
+    const page = { engine: "tesseract" as const, confidence: 0.9, at: 1, rotation: 90 as const, lines: [{ text: "ab", box: { x: 40, y: 20, width: 12, height: 60 }, words: [word] }] };
+    expect(ocrPageToItems(page)[0].fontSize).toBe(12);
+    expect(ocrPageToItems({ ...page, rotation: undefined })[0].fontSize).toBe(60); // legacy: unrotated, thickness is the height
+  });
+});

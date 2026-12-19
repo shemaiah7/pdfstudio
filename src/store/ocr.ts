@@ -9,11 +9,15 @@ import { ocrStore as defaultOcrStore, type OcrStore } from "../ocr/store";
 import { getTesseractEngine } from "../ocr/tesseractEngine";
 import { createClaudeEngine } from "../ocr/claudeEngine";
 import { rasterizePage, CLAUDE_MAX_EDGE, TESSERACT_MAX_EDGE } from "../ocr/raster";
+import { recognizeOriented, unrotateOcrPage, type OcrRotation } from "../ocr/orient";
+import { getPage } from "../pdf/render";
+import type { Rotation } from "../pdf/types";
 import type { OcrEngine, OcrEngineName } from "../ocr/types";
 
 export const AUTO_KEY = "pdfstudio.ocr.auto";
 export const pageKey = (sourceId: string, pageIndex: number) => `${sourceId}:${pageIndex}`;
-export type OcrPageState = { state: OcrJobState; engine?: OcrEngineName; error?: string };
+export type OcrPageState = { state: OcrJobState; engine?: OcrEngineName; error?: string; rotation?: number };
+export interface TurnOffer { entryIds: string[] }
 
 /** Pushes the quota reported by a successful Deep OCR call into the AI store. */
 export function applyQuota(r: { remaining: { requests: number; tokens: number } | null; resetAt?: number; unlimited?: boolean }): void {
@@ -24,6 +28,8 @@ export function applyQuota(r: { remaining: { requests: number; tokens: number } 
 
 export interface OcrDeps {
   rasterize: typeof rasterizePage;
+  /** The PDF's own /Rotate for a source page. */
+  pageRotate: (source: SourceFile, pageIndex: number) => Promise<number>;
   tesseract: () => OcrEngine & { load(): Promise<void>; status: string };
   claude: () => OcrEngine;
   store: OcrStore;
@@ -31,6 +37,7 @@ export interface OcrDeps {
 }
 const deps: OcrDeps = {
   rasterize: rasterizePage,
+  pageRotate: async (source, pageIndex) => (await getPage(source, pageIndex)).rotate,
   tesseract: getTesseractEngine,
   claude: () => createClaudeEngine(() => useAiStore.getState().client, { onQuota: applyQuota }),
   store: defaultOcrStore,
@@ -47,6 +54,7 @@ export interface OcrState {
   deepOcrAcknowledged: boolean;
   lastWriteFailed: boolean;
   toast: string | null;
+  turnOffer: TurnOffer | null;
   setEnabled(on: boolean): void;
   acknowledgeDeepOcr(): void;
   scanSource(sourceId: SourceId): Promise<void>;
@@ -57,6 +65,8 @@ export interface OcrState {
   cancelAll(): void;
   cancelRecognition(): void;
   clearToast(): void;
+  acceptTurnOffer(): void;
+  dismissTurnOffer(): void;
   clearAll(): Promise<void>;
   scannedPageEntries(): string[];
   progress(): { done: number; total: number } | null;
@@ -66,6 +76,9 @@ export interface OcrState {
 const readEnabled = () => { try { return localStorage.getItem(AUTO_KEY) !== "0"; } catch { return true; } };
 const scanning = new Map<string, Promise<void>>(); // single-flight per source: auto-scan on open + explicit calls share one pass
 const deepPrev = new Map<string, OcrPageState>(); // Tesseract result kept while Deep OCR is in flight, restored if it fails
+const dismissedTurns = new Set<string>(); // pageKeys whose "turn upright" offer was dismissed this session
+const pageRotates = new Map<string, number>(); // pageKey -> the PDF's own /Rotate, filled lazily for the turn offer
+const pageRotateLoading = new Set<string>();
 const claudePending = new Set<string>(); // pageKeys with a Deep OCR job queued or running
 const scanned = new Set<string>(); // pageKeys known to have no pdf.js text
 const textPages = new Set<string>(); // pageKeys with real pdf.js text that were sent to Deep OCR (typed form + handwriting)
@@ -104,13 +117,30 @@ function failTesseractPages() {
   });
 }
 
+const norm = (deg: number): OcrRotation => ((((deg % 360) + 360) % 360) as OcrRotation);
+
 const queue = createOcrQueue(async (job, signal) => {
   const source = useDocumentStore.getState().sources.get(job.sourceId);
   if (!source) throw new Error("cancelled");
   const engine = job.engine === "tesseract" ? deps.tesseract() : deps.claude();
-  const { canvas, meta } = await deps.rasterize(source, job.pageIndex, job.engine === "tesseract" ? TESSERACT_MAX_EDGE : CLAUDE_MAX_EDGE);
+  // Rotation at which the page currently shows in the viewer: the best first guess for how its text is oriented.
+  const entry = useDocumentStore.getState().pages.find((p) => p.sourceId === job.sourceId && p.sourcePageIndex === job.pageIndex);
+  const pageRotate = await deps.pageRotate(source, job.pageIndex);
+  const hint = norm(pageRotate + (entry?.rotation ?? 0));
   if (signal.aborted) throw new Error("cancelled");
-  return engine.recognize(canvas, meta, signal);
+  if (job.engine === "tesseract") {
+    const { page } = await recognizeOriented({
+      rasterize: (rotation, maxEdge) => deps.rasterize(source, job.pageIndex, maxEdge, rotation),
+      engine, hint, maxEdge: TESSERACT_MAX_EDGE, signal,
+    });
+    return page;
+  }
+  // Deep OCR is one pass with no probing: reuse the orientation already found for this page, else the hint.
+  const stored = source.hash ? await deps.store.get(source.hash, job.pageIndex) : undefined;
+  const rotation = stored?.rotation ?? hint;
+  const { canvas, meta, baseMeta } = await deps.rasterize(source, job.pageIndex, CLAUDE_MAX_EDGE, rotation);
+  if (signal.aborted) throw new Error("cancelled");
+  return unrotateOcrPage(await engine.recognize(canvas, meta, signal), rotation, baseMeta);
 }, {
   onState(job, state, extra) {
     const { setState, getState } = useOcrStore;
@@ -127,7 +157,7 @@ const queue = createOcrQueue(async (job, signal) => {
         }
         if (!useDocumentStore.getState().sources.has(job.sourceId)) return; // closed while saving
         invalidatePageText(job.sourceId, job.pageIndex);
-        const doneState: OcrPageState = { state: "done", engine: job.engine };
+        const doneState: OcrPageState = { state: "done", engine: job.engine, ...(extra.page!.rotation !== undefined ? { rotation: extra.page!.rotation } : {}) };
         // A Tesseract result landing while Deep OCR is pending becomes the state to restore if Deep OCR fails.
         if (job.engine === "tesseract" && claudePending.has(k)) deepPrev.set(k, doneState); else deepPrev.delete(k);
         if (job.engine === "claude") claudePending.delete(k);
@@ -189,28 +219,81 @@ async function scanSourceOnce(sourceId: string): Promise<void> {
       if (!open()) return;
       if (cached?.engine === "claude") {
         textPages.add(tk);
-        useOcrStore.setState((s) => ({ pages: { ...s.pages, [tk]: { state: "done", engine: "claude" } } }));
+        useOcrStore.setState((s) => ({ pages: { ...s.pages, [tk]: { state: "done", engine: "claude", ...(cached.rotation !== undefined ? { rotation: cached.rotation } : {}) } } }));
       }
       continue;
     }
     const k = pageKey(sourceId, p);
     scanned.add(k);
     if (useOcrStore.getState().pages[k]) continue; // already queued/finished: a repeat scan must not redo it
-    const cached = source.hash ? await deps.store.get(source.hash, p) : undefined;
+    const found = source.hash ? await deps.store.get(source.hash, p) : undefined;
     if (!open()) { scanned.delete(k); return; }
-    if (cached) { invalidatePageText(sourceId, p); useOcrStore.setState((s) => ({ pages: { ...s.pages, [k]: { state: "done", engine: cached.engine } } })); continue; }
+    // A Tesseract record from before orientation handling has no rotation: it may be garbage from a sideways scan, so read it again. Deep OCR records cost quota and are kept. With auto OCR off nothing would re-read it, so the old text stays.
+    const cached = found && found.engine === "tesseract" && found.rotation === undefined && useOcrStore.getState().enabled ? undefined : found;
+    if (cached) { invalidatePageText(sourceId, p); useOcrStore.setState((s) => ({ pages: { ...s.pages, [k]: { state: "done", engine: cached.engine, ...(cached.rotation !== undefined ? { rotation: cached.rotation } : {}) } } })); continue; }
     if (!useOcrStore.getState().enabled) continue;
     await enqueueTesseract(sourceId, p);
   }
 }
 
+/**
+ * Recomputes which document pages should be offered a turn: those whose OCR text reads upright at a rotation other than the one they show at.
+ * Derived from OCR state, the document's pages and the PDFs' own /Rotate (loaded lazily), so manual rotation, removal and undo all keep it current.
+ */
+function refreshTurnOffer(): void {
+  const doc = useDocumentStore.getState();
+  const ocrPages = useOcrStore.getState().pages;
+  const ids: string[] = [];
+  for (const e of doc.pages) {
+    const k = pageKey(e.sourceId, e.sourcePageIndex);
+    const st = ocrPages[k];
+    // A page the user has already turned by hand is left alone: they chose that view.
+    if (e.rotation !== 0 || st?.state !== "done" || st.rotation === undefined || textPages.has(k) || dismissedTurns.has(k)) continue;
+    const own = pageRotates.get(k);
+    if (own === undefined) {
+      const source = doc.sources.get(e.sourceId);
+      if (source && !pageRotateLoading.has(k)) {
+        pageRotateLoading.add(k);
+        deps.pageRotate(source, e.sourcePageIndex).then((r) => { pageRotates.set(k, r); }, () => { /* unreadable page: no offer */ }).finally(() => { pageRotateLoading.delete(k); refreshTurnOffer(); });
+      }
+      continue;
+    }
+    if ((own + e.rotation) % 360 !== st.rotation) ids.push(e.id);
+  }
+  const cur = useOcrStore.getState().turnOffer?.entryIds ?? [];
+  if (ids.length === cur.length && ids.every((id, i) => id === cur[i])) return;
+  useOcrStore.setState({ turnOffer: ids.length ? { entryIds: ids } : null });
+}
+
 export const useOcrStore = create<OcrState>((set, get) => ({
   enabled: readEnabled(),
-  engineStatus: "idle", engineError: null, pages: {}, deepOcrAcknowledged: false, lastWriteFailed: false, toast: null,
+  engineStatus: "idle", engineError: null, pages: {}, deepOcrAcknowledged: false, lastWriteFailed: false, toast: null, turnOffer: null,
 
   setEnabled(on) { try { localStorage.setItem(AUTO_KEY, on ? "1" : "0"); } catch { /* ignore */ } set({ enabled: on }); },
   acknowledgeDeepOcr() { set({ deepOcrAcknowledged: true }); },
   clearToast() { set({ toast: null }); },
+  acceptTurnOffer() {
+    const offer = get().turnOffer;
+    if (!offer) return;
+    const doc = useDocumentStore.getState();
+    const map: Record<string, Rotation> = {};
+    for (const id of offer.entryIds) {
+      const e = doc.pages.find((p) => p.id === id);
+      const k = e && pageKey(e.sourceId, e.sourcePageIndex);
+      const target = k && get().pages[k]?.rotation, own = k && pageRotates.get(k);
+      if (e && typeof target === "number" && typeof own === "number") map[id] = norm(target - own) as Rotation;
+    }
+    doc.setRotations(map); // one undo step; the document subscription then clears the offer
+    refreshTurnOffer();
+  },
+  dismissTurnOffer() {
+    const doc = useDocumentStore.getState();
+    for (const id of get().turnOffer?.entryIds ?? []) {
+      const e = doc.pages.find((p) => p.id === id);
+      if (e) dismissedTurns.add(pageKey(e.sourceId, e.sourcePageIndex));
+    }
+    refreshTurnOffer();
+  },
 
   scanSource(sourceId) {
     const existing = scanning.get(sourceId);
@@ -294,8 +377,8 @@ export const useOcrStore = create<OcrState>((set, get) => ({
     queue.cancelAll();
     await deps.store.clear();
     for (const k of scanned) { const i = k.lastIndexOf(":"); invalidatePageText(k.slice(0, i), Number(k.slice(i + 1))); }
-    scanned.clear(); textPages.clear(); deepPrev.clear(); claudePending.clear(); scanning.clear();
-    set({ pages: {}, toast: null, lastWriteFailed: false });
+    scanned.clear(); textPages.clear(); deepPrev.clear(); claudePending.clear(); scanning.clear(); dismissedTurns.clear();
+    set({ pages: {}, toast: null, lastWriteFailed: false, turnOffer: null });
     // Open sources are re-scanned so badges and Deep OCR targets come back (and pages re-OCR if enabled).
     await Promise.all([...useDocumentStore.getState().sources.keys()].map((id) => get().scanSource(id)));
   },
@@ -340,9 +423,14 @@ useDocumentStore.subscribe((s, prev) => {
     for (const k of [...textPages]) if (k.startsWith(`${id}:`)) textPages.delete(k);
     for (const k of [...deepPrev.keys()]) if (k.startsWith(`${id}:`)) deepPrev.delete(k);
     for (const k of [...claudePending]) if (k.startsWith(`${id}:`)) claudePending.delete(k);
+    for (const set_ of [dismissedTurns, pageRotateLoading]) for (const k of [...set_]) if (k.startsWith(`${id}:`)) set_.delete(k);
+    for (const k of [...pageRotates.keys()]) if (k.startsWith(`${id}:`)) pageRotates.delete(k);
   }
   for (const id of s.sources.keys()) if (!prev.sources.has(id)) useOcrStore.getState().scanSource(id).catch((err) => console.warn("OCR scan failed", err));
 });
+
+useOcrStore.subscribe((s, prev) => { if (s.pages !== prev.pages) refreshTurnOffer(); });
+useDocumentStore.subscribe((s, prev) => { if (s.pages !== prev.pages || s.sources !== prev.sources) refreshTurnOffer(); });
 
 const syncAiStatus = () => useAiStore.setState({ ocrTextStatus: useOcrStore.getState().textStatus() });
 useOcrStore.subscribe((s, prev) => { if (s.pages !== prev.pages) syncAiStatus(); });

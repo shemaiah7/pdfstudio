@@ -5,7 +5,7 @@ import { sha256 } from "../pdf/hash";
 import { repairIfDamaged } from "../pdf/repair";
 import { decryptIfNeeded, PasswordRequiredError } from "../pdf/decrypt";
 import type { FieldDef } from "../pdf/formFill";
-import type { Annotation, AnnotationPatch, Edit, EditFont, FormValue, FormValues, LegacyEditFont, NewAnnotation, PageEntry, SourceFile, SourceId } from "../pdf/types";
+import type { Annotation, AnnotationPatch, Edit, EditFont, FormValue, FormValues, LegacyEditFont, NewAnnotation, PageEntry, Rotation, SourceFile, SourceId } from "../pdf/types";
 
 export const SIZE_WARNING_BYTES = 100 * 1024 * 1024;
 
@@ -51,6 +51,8 @@ export interface DocumentState {
   addFiles(files: { name: string; bytes: Uint8Array }[], limit?: number): Promise<OpenResult>;
   reorder(ids: string[], toIndex: number): void;
   rotate(ids: string[], delta: 90 | -90): void;
+  /** Sets each listed page's own rotation outright, as one undo step. */
+  setRotations(map: Record<string, Rotation>): void;
   remove(ids: string[]): void;
   addEdit(e: Omit<Edit, "id" | "font"> & { font: EditFont | LegacyEditFont }): string;
   updateEdit(id: string, patch: Partial<Omit<Edit, "id" | "pageEntryId">>): void;
@@ -210,6 +212,12 @@ export const useDocumentStore = create<DocumentState>((set, get) => {
     rotate(ids, delta) {
       const set_ = new Set(ids);
       commit({ pages: get().pages.map((p) => (set_.has(p.id) ? { ...p, rotation: addRotation(p.rotation, delta) } : p)) });
+    },
+
+    setRotations(map) {
+      const pages = get().pages;
+      if (!pages.some((p) => p.id in map && map[p.id] !== p.rotation)) return;
+      commit({ pages: pages.map((p) => (p.id in map ? { ...p, rotation: map[p.id] } : p)) });
     },
 
     remove(ids) {

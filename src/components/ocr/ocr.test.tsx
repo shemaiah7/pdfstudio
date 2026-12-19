@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor, act } from "@testing-library/react";
 import OcrBadge from "./OcrBadge";
 import OcrPill from "./OcrPill";
 import DeepOcrMenu from "./DeepOcrMenu";
+import TurnOffer from "./TurnOffer";
 import { useOcrStore } from "../../store/ocr";
 import { useDocumentStore } from "../../store/document";
 import { useAiStore } from "../../store/ai";
@@ -158,5 +159,36 @@ describe("DeepOcrMenu", () => {
     expect(useSheets.getState().open).toBe("paywall");
     expect(confirm).not.toHaveBeenCalled();
     expect(deep).not.toHaveBeenCalled();
+  });
+});
+
+describe("TurnOffer", () => {
+  it("renders nothing without an offer, names the page for one and counts for several", () => {
+    const { container } = render(<TurnOffer />);
+    expect(container.textContent).toBe("");
+    act(() => useOcrStore.setState({ turnOffer: { entryIds: ["p1"] } }));
+    expect(screen.getByTestId("ocr-turn-offer").textContent).toContain("Page 2 looks upside down or sideways.");
+    act(() => useOcrStore.setState({ turnOffer: { entryIds: ["p0", "p1"] } }));
+    expect(screen.getByTestId("ocr-turn-offer").textContent).toContain("2 pages look upside down or sideways.");
+    act(() => useOcrStore.setState({ turnOffer: null }));
+  });
+  it("Turn upright accepts the offer and the x dismisses it", () => {
+    const accept = vi.fn(), dismiss = vi.fn();
+    useOcrStore.setState({ turnOffer: { entryIds: ["p0"] }, acceptTurnOffer: accept, dismissTurnOffer: dismiss });
+    render(<TurnOffer />);
+    fireEvent.click(screen.getByRole("button", { name: "Turn upright" }));
+    expect(accept).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(dismiss).toHaveBeenCalledTimes(1);
+  });
+  it("free plan: Turn upright goes through the edit gate and does not accept", () => {
+    vi.stubEnv("VITE_PAYWALL_ENABLED", "true");
+    useAccount.setState({ me: { plan: "free", paywall: true } as never });
+    const accept = vi.fn();
+    useOcrStore.setState({ turnOffer: { entryIds: ["p0"] }, acceptTurnOffer: accept });
+    render(<TurnOffer />);
+    fireEvent.click(screen.getByRole("button", { name: "Turn upright" }));
+    expect(useSheets.getState().open).toBe("paywall");
+    expect(accept).not.toHaveBeenCalled();
   });
 });
