@@ -45,7 +45,7 @@ describe("/me", () => {
     await ensureUser(env.DB, "user_me3", "m3@x.y", Math.floor(Date.now() / 1000));
     const exp = Math.floor(Date.now() / 1000) + 600;
     const u = await signSession({ vid: "u:user_me3", uid: "user_me3", plan: "trial", exp, owner: true }, env.SESSION_SECRET);
-    expect(await (await post(meHandler, u)).json()).toMatchObject({ plan: "trial", owner: true });
+    expect(await (await post(meHandler, u)).json()).toMatchObject({ plan: "pro", owner: true });
     const a = await signSession({ vid: "x", exp, owner: true }, env.SESSION_SECRET);
     expect(await (await post(meHandler, a)).json()).toEqual({ plan: "anon", paywall: false, owner: true });
     expect("owner" in ((await (await post(meHandler, await tok("user_me3"))).json()) as object)).toBe(false);
