@@ -18,4 +18,5 @@ export interface Env {
   STRIPE_PRICE_YEARLY: string;
   APP_URL: string;
   OWNER_KEY?: string; // secret; >= 32 chars unlocks unlimited owner sessions
+  OWNER_USER_IDS?: string; // secret; comma-separated Clerk user IDs that always get owner (Pro, unlimited) sessions
 }
