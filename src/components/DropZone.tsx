@@ -4,6 +4,7 @@ import { Icon, type IconName } from "./icons";
 import ThemeToggle from "./ThemeToggle";
 import InstallButton from "./InstallButton";
 import DefaultAppButton from "./DefaultAppButton";
+import DownloadAppLink from "./DownloadAppLink";
 import AccountEntry from "./account/AccountEntry";
 import { clerkEnabled } from "../account/clerk";
 import { paywallEnabled } from "../account/capabilities";
@@ -39,6 +40,7 @@ export default function DropZone({ onFiles, empty, forceOver = false, opening }:
           <header className="empty-top">
             <div className="empty-brand"><img className="empty-brand-mark" src="/brand/mark-small.svg" alt="" width="30" height="30" />SentinelPDF</div>
             <div className="empty-top-right">
+              <DownloadAppLink className="install-pill" />
               <InstallButton className="install-pill" />
               <DefaultAppButton className="install-pill" />
               <ThemeToggle className="theme-toggle-ghost" />

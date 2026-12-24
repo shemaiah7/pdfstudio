@@ -20,6 +20,18 @@ export function isOpenablePdf(path: string, size: number): boolean {
   return /\.pdf$/i.test(path) && size > 0 && size <= MAX_PDF_BYTES;
 }
 
+/** What to tell the user when a PDF they opened can't be read. */
+export function openFailedMessage(name: string, code: string | undefined, platform: string): { message: string; detail: string } {
+  const message = `SentinelPDF couldn't open "${name}".`;
+  if (code === "EPERM" || code === "EACCES") {
+    return { message, detail: platform === "darwin"
+      ? "macOS is blocking access to this file. In System Settings, open Privacy & Security, then Files and Folders, and allow SentinelPDF."
+      : "You don't have permission to read this file." };
+  }
+  if (code === "ENOENT") return { message, detail: "The file was moved or deleted, or its drive is disconnected." };
+  return { message, detail: "The file couldn't be read. If it's on a network or cloud drive, check that the drive is connected and try again." };
+}
+
 export function pdfPathsFromArgv(argv: string[]): string[] {
   return argv.slice(1).filter((a) => !a.startsWith("-") && !/^sentinelpdf:/i.test(a) && /\.pdf$/i.test(a));
 }
