@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { autoUpdater } from "electron-updater";
 import { APP_URL, APP_ORIGINS, MAX_PDF_BYTES } from "./config";
-import { allowPermission, isOpenablePdf, shareFileName, navigationTarget, pdfPathsFromArgv, ownerKeyFromLink, linkFromArgv, LINK_SCHEME } from "./rules";
+import { allowPermission, isOpenablePdf, openFailedMessage, shareFileName, navigationTarget, pdfPathsFromArgv, ownerKeyFromLink, linkFromArgv, LINK_SCHEME } from "./rules";
 import { OpenQueue } from "./openQueue";
 import { randomBytes } from "node:crypto";
 import { createPendingSignIn, signInLinkFrom, consumeSignIn, type PendingSignIn } from "./signin";
@@ -50,7 +50,11 @@ async function openPath(path: string): Promise<void> {
     queue.push(file);
     if (!win) createWindow();
     else { if (win.isMinimized()) win.restore(); win.focus(); }
-  } catch { /* unreadable file: ignore */ }
+  } catch (err) {
+    // Say so: macOS privacy settings or an offline drive can block the read, and silence looks like a broken double-click.
+    await app.whenReady();
+    await dialog.showMessageBox({ type: "warning", ...openFailedMessage(basename(path), (err as NodeJS.ErrnoException)?.code, process.platform) });
+  }
 }
 
 const url = !app.isPackaged && process.env.SENTINEL_APP_URL ? process.env.SENTINEL_APP_URL : APP_URL;

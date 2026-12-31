@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { navigationTarget, allowPermission, isOpenablePdf, pdfPathsFromArgv, ownerKeyFromLink, linkFromArgv, shareFileName } from "../src/rules";
+import { navigationTarget, allowPermission, isOpenablePdf, openFailedMessage, pdfPathsFromArgv, ownerKeyFromLink, linkFromArgv, shareFileName } from "../src/rules";
 import { APP_ORIGINS, MAX_PDF_BYTES } from "../src/config";
 
 describe("navigationTarget", () => {
@@ -124,5 +124,18 @@ describe("shareFileName", () => {
     expect(shareFileName(".pdf")).toBeNull();
     expect(shareFileName("dir/")).toBeNull();
     expect(shareFileName(42)).toBeNull();
+  });
+});
+
+describe("openFailedMessage", () => {
+  it("points Mac users to the privacy setting when macOS blocks the read", () => {
+    const m = openFailedMessage("a.pdf", "EPERM", "darwin");
+    expect(m.message).toContain("a.pdf");
+    expect(m.detail).toContain("Files and Folders");
+    expect(openFailedMessage("a.pdf", "EACCES", "win32").detail).not.toContain("macOS");
+  });
+  it("explains missing files and falls back for anything else", () => {
+    expect(openFailedMessage("a.pdf", "ENOENT", "darwin").detail).toContain("moved or deleted");
+    expect(openFailedMessage("a.pdf", undefined, "darwin").detail).toContain("couldn't be read");
   });
 });

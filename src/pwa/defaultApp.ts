@@ -11,6 +11,9 @@ export const desktopOs = (info: PlatformInfo): DesktopOs | null => {
   return null;
 };
 
+/** Which desktop installer fits this device. Unlike desktopOs, Safari on a Mac counts: it can't be the PDF app, but it can download one. */
+export const installerOs = (info: PlatformInfo): DesktopOs | null => (isSafariMac(info) ? "mac" : desktopOs(info));
+
 export const DEFAULT_STEPS: Record<DesktopOs, string[]> = {
   mac: [
     "In Finder, select any PDF and press ⌘I (File → Get Info).",
